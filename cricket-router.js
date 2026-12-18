@@ -48,6 +48,7 @@ function ready() {
     );
     CREATE INDEX IF NOT EXISTS cricket_slots_owner_idx ON cricket_slots(owner_id);
     CREATE INDEX IF NOT EXISTS cricket_teams_slot_idx ON cricket_teams(slot_id);
+    ALTER TABLE cricket_slots ADD COLUMN IF NOT EXISTS match_venue text NOT NULL DEFAULT '';
   `);
   return schemaReady;
 }
@@ -129,14 +130,15 @@ router.get('/matches',auth,async(_req,res,next)=>{
       cricketApi('matches',{offset:50}),cricketApi('matches',{offset:75}),cricketApi('matches',{offset:100}),
       cricketApi('matches',{offset:125}),cricketApi('matches',{offset:150}),
       cricketApi('matches',{offset:175}),cricketApi('matches',{offset:200}),
-      cricketApi('currentMatches',{offset:0})
+      cricketApi('currentMatches',{offset:0}),
+      cricketApi('series',{offset:0,search:'Big Bash League 2026-27'})
     ]);
     const all=[],seen=new Set();
     for(const result of results){
       if(result.status!=='fulfilled'||!Array.isArray(result.value))continue;
       for(const m of result.value){if(!m?.id||!Array.isArray(m.teams)||seen.has(String(m.id)))continue;seen.add(String(m.id));all.push(m);}
     }
-    if(!all.length&&results.every(x=>x.status==='rejected'))throw results.find(x=>x.status==='rejected').reason;
+    for(const result of results){if(result.status!=='fulfilled'||!Array.isArray(result.value))continue;for(const series of result.value){if(!/big bash league.*2026.?27/i.test(String(series.name||''))||!series.id)continue;try{const info=await cricketApi('series_info',{id:series.id,offset:0});for(const m of (info?.matchList||[])){if(!m?.id||!Array.isArray(m.teams)||seen.has(String(m.id)))continue;seen.add(String(m.id));all.push(m);}}catch(e){console.warn('BBL series fixtures unavailable:',e.message);}}}if(!all.length&&results.every(x=>x.status==='rejected'))throw results.find(x=>x.status==='rejected').reason;
     const now=Date.now(),horizon=now+7*24*60*60*1000;
     const endedStatus=/\b(won by|lost by|tied|drawn|no result|abandoned|cancelled|match completed|completed)\b/i;
     const matches=all.map(m=>{
@@ -147,8 +149,8 @@ router.get('/matches',auth,async(_req,res,next)=>{
       const start=Date.parse(raw||m.date||'');
       const status=String(m.status||'').trim(),ended=m.matchEnded===true||endedStatus.test(status);
       const live=m.matchStarted===true&&!ended;
-      const upcoming=Number.isFinite(start)&&start>=now-3*60*60*1000&&start<=horizon&&!ended;
-      if(!live&&!upcoming)return null;
+      const upcoming=Number.isFinite(start)&&start>now&&start<=horizon&&!ended;
+      if(ended||(!live&&!upcoming))return null;
       return {id:String(m.id),name,teams,venue:String(m.venue||''),date:m.date||'',dateTimeGMT:raw,matchType:m.matchType||'t20',status:status||(live?'Live':'Upcoming'),fantasyEnabled:m.fantasyEnabled===true,matchStarted:live,matchEnded:ended};
     }).filter(Boolean).sort((a,b)=>{if(a.matchStarted!==b.matchStarted)return a.matchStarted?-1:1;return Date.parse(a.dateTimeGMT)-Date.parse(b.dateTimeGMT);});
     res.set('Cache-Control','private, max-age=30');res.json({ok:true,matches});
@@ -183,13 +185,13 @@ router.get('/slots',auth,async(req,res,next)=>{
 });
 router.post('/slots',auth,async(req,res,next)=>{
   try {
-    const {matchId,matchName,matchType,matchDate,roster}=req.body||{};
+    const {matchId,matchName,matchType,matchDate,matchVenue,roster}=req.body||{};
     if(!matchId||!matchName||!Array.isArray(roster)) return res.status(400).json({error:'Match details are required.'});
     if(roster.length>60) return res.status(400).json({error:'Player list exceeds the allowed limit.'});
     const players=roster.filter(p=>p&&p.id&&p.name).map(p=>({id:String(p.id).slice(0,100),name:String(p.name).slice(0,120),role:String(p.role||'Player').slice(0,40),team:String(p.team||'').slice(0,100)}));
     if((players.length!==0&&players.length<11) || new Set(players.map(p=>p.id)).size!==players.length) return res.status(400).json({error:'The player list is invalid.'});
     let code;
-    for(let i=0;i<5;i++){code=safeCode();try{const r=await pool.query('INSERT INTO cricket_slots(code,match_id,match_name,match_type,match_date,roster,owner_id) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id,code,match_id,match_name,match_type,match_date,status,created_at',[code,String(matchId).slice(0,120),String(matchName).slice(0,200),String(matchType||'t20').slice(0,20),String(matchDate||'').slice(0,30),JSON.stringify(players),req.cricketUser.id]);return res.status(201).json({ok:true,slot:r.rows[0]});}catch(e){if(e.code!=='23505')throw e;}}
+    for(let i=0;i<5;i++){code=safeCode();try{const r=await pool.query('INSERT INTO cricket_slots(code,match_id,match_name,match_type,match_date,match_venue,roster,owner_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id,code,match_id,match_name,match_type,match_date,status,created_at',[code,String(matchId).slice(0,120),String(matchName).slice(0,200),String(matchType||'t20').slice(0,20),String(matchDate||'').slice(0,30),String(matchVenue||'').slice(0,200),JSON.stringify(players),req.cricketUser.id]);return res.status(201).json({ok:true,slot:r.rows[0]});}catch(e){if(e.code!=='23505')throw e;}}
     throw new Error('Could not create a private invite code. Please try again.');
   }catch(e){next(e);}
 });
@@ -221,7 +223,7 @@ router.get('/slots/:code/squad',auth,async(req,res,next)=>{
 router.get('/slots/:code',auth,async(req,res,next)=>{
   try{
     const code=String(req.params.code||'').toUpperCase().slice(0,8);
-    const r=await pool.query(`SELECT s.id,s.code,s.match_id,s.match_name,s.match_type,s.match_date,s.roster,s.owner_id,s.guest_id,s.status,s.created_at,
+    const r=await pool.query(`SELECT s.id,s.code,s.match_id,s.match_name,s.match_type,s.match_date,s.match_venue,s.roster,s.owner_id,s.guest_id,s.status,s.created_at,
       u1.display_name AS owner_name,u2.display_name AS guest_name
       FROM cricket_slots s JOIN cricket_users u1 ON u1.id=s.owner_id LEFT JOIN cricket_users u2 ON u2.id=s.guest_id
       WHERE s.code=$1 AND (s.owner_id=$2 OR s.guest_id=$2)`,[code,req.cricketUser.id]);
