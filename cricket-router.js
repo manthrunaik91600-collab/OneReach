@@ -95,7 +95,7 @@ async function cricketApi(endpoint, params={}) {
   if(body.status!=='success') throw new Error(body.reason || 'Cricket data is temporarily unavailable.');
   return body.data;
 }
-router.get('/config',(_req,res)=>res.json({googleConfigured:!!GOOGLE_CLIENT_ID,cricketApiConfigured:!!API_KEY,storageConfigured:!!pool}));
+router.get('/config',(_req,res)=>res.json({googleConfigured:!!GOOGLE_CLIENT_ID,googleClientId:GOOGLE_CLIENT_ID,cricketApiConfigured:!!API_KEY,storageConfigured:!!pool}));
 router.post('/auth/google',async(req,res,next)=>{
   try {
     await ready();
@@ -133,6 +133,16 @@ router.get('/matches/:id/squad',auth,async(req,res,next)=>{
     const data=await cricketApi('match_squad',{id,offset:0});
     const teams=(Array.isArray(data)?data:[]).map(t=>({teamName:String(t.teamName||''),players:(t.players||[]).map(p=>({id:String(p.id||p.name),name:String(p.name||''),role:String(p.role||'Player'),team:String(t.teamName||'')}))}));
     res.json({ok:true,teams});
+  }catch(e){next(e);}
+});
+router.get('/slots',auth,async(req,res,next)=>{
+  try{
+    const r=await pool.query(`SELECT s.code,s.match_name,s.match_date,s.status,s.created_at,
+      CASE WHEN s.owner_id=$1 THEN 'owner' ELSE 'guest' END AS my_role,
+      u1.display_name AS owner_name,u2.display_name AS guest_name
+      FROM cricket_slots s JOIN cricket_users u1 ON u1.id=s.owner_id LEFT JOIN cricket_users u2 ON u2.id=s.guest_id
+      WHERE s.owner_id=$1 OR s.guest_id=$1 ORDER BY s.created_at DESC LIMIT 30`,[req.cricketUser.id]);
+    res.json({ok:true,slots:r.rows});
   }catch(e){next(e);}
 });
 router.post('/slots',auth,async(req,res,next)=>{
@@ -180,6 +190,37 @@ router.put('/slots/:code/team',auth,async(req,res,next)=>{
       VALUES($1,$2,$3,$4,$5) ON CONFLICT(slot_id,user_id) DO UPDATE SET player_ids=EXCLUDED.player_ids,captain_id=EXCLUDED.captain_id,vice_captain_id=EXCLUDED.vice_captain_id,updated_at=now()
       RETURNING player_ids,captain_id,vice_captain_id,updated_at`,[slot.id,req.cricketUser.id,JSON.stringify(ids),String(captainId),String(viceCaptainId)]);
     res.json({ok:true,team:result.rows[0]});
+  }catch(e){next(e);}
+});
+router.get('/slots/:code/points',auth,async(req,res,next)=>{
+  try{
+    const code=String(req.params.code||'').toUpperCase().slice(0,8);
+    const sr=await pool.query('SELECT * FROM cricket_slots WHERE code=$1 AND (owner_id=$2 OR guest_id=$2)',[code,req.cricketUser.id]);
+    if(!sr.rowCount)return res.status(404).json({error:'స్లాట్ దొరకలేదు.'});
+    const slot=sr.rows[0], data=await cricketApi('match_points',{id:slot.match_id,offset:0});
+    const byName=new Map();
+    for(const inn of (data?.innings||[])){
+      for(const kind of ['batting','bowling','catching']){
+        for(const p of (inn[kind]||[])){
+          const key=String(p.name||'').trim().toLowerCase().replace(/[^a-z0-9]/g,'');
+          if(!key)continue;
+          byName.set(key,(byName.get(key)||0)+(Number(p.points)||0));
+        }
+      }
+    }
+    const teams=await pool.query('SELECT t.user_id,t.player_ids,t.captain_id,t.vice_captain_id,u.display_name FROM cricket_teams t JOIN cricket_users u ON u.id=t.user_id WHERE t.slot_id=$1',[slot.id]);
+    const scored=teams.rows.map(t=>{
+      let total=0;
+      for(const id of (t.player_ids||[])){
+        const player=(slot.roster||[]).find(p=>p.id===id);
+        const key=String(player?.name||'').trim().toLowerCase().replace(/[^a-z0-9]/g,'');
+        const points=byName.get(key)||0;
+        total+=points*(id===t.captain_id?2:id===t.vice_captain_id?1.5:1);
+      }
+      return {userId:t.user_id,name:t.display_name,totalPoints:Math.round(total*100)/100};
+    });
+    for(const t of scored)await pool.query('UPDATE cricket_teams SET total_points=$1,updated_at=now() WHERE slot_id=$2 AND user_id=$3',[t.totalPoints,slot.id,t.userId]);
+    res.json({ok:true,matchStatus:data?.status||'',scored,updatedAt:new Date().toISOString()});
   }catch(e){next(e);}
 });
 router.use((err,_req,res,_next)=>{console.error('Cricket Club API:',err.message);res.status(500).json({error:err.message||'సర్వర్ సమస్య. మళ్లీ ప్రయత్నించండి.'});});
