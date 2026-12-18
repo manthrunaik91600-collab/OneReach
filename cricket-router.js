@@ -186,7 +186,7 @@ router.put('/slots/:code/team',auth,async(req,res,next)=>{
     const slot=slotResult.rows[0],roster=slot.roster||[],ids=Array.isArray(playerIds)?playerIds.map(String):[];
     if(ids.length!==11||new Set(ids).size!==11||ids.some(id=>!roster.some(p=>p.id===id)))return res.status(400).json({error:'Please select exactly 11 players.'});
     if(!ids.includes(String(captainId))||!ids.includes(String(viceCaptainId))||captainId===viceCaptainId)return res.status(400).json({error:'Captain and Vice-Captain must be different players.'});
-    if(slot.status==='completed')return res.status(409).json({error:'ఈ మ్యాచ్ స్లాట్ ముగిసింది.'});
+    if(slot.status==='completed')return res.status(409).json({error:'This match room has been completed.'});
     const result=await pool.query(`INSERT INTO cricket_teams(slot_id,user_id,player_ids,captain_id,vice_captain_id)
       VALUES($1,$2,$3,$4,$5) ON CONFLICT(slot_id,user_id) DO UPDATE SET player_ids=EXCLUDED.player_ids,captain_id=EXCLUDED.captain_id,vice_captain_id=EXCLUDED.vice_captain_id,updated_at=now()
       RETURNING player_ids,captain_id,vice_captain_id,updated_at`,[slot.id,req.cricketUser.id,JSON.stringify(ids),String(captainId),String(viceCaptainId)]);
@@ -224,5 +224,5 @@ router.get('/slots/:code/points',auth,async(req,res,next)=>{
     res.json({ok:true,matchStatus:data?.status||'',scored,updatedAt:new Date().toISOString()});
   }catch(e){next(e);}
 });
-router.use((err,_req,res,_next)=>{console.error('Cricket Club API:',err.message);res.status(500).json({error:err.message||'సర్వర్ సమస్య. మళ్లీ ప్రయత్నించండి.'});});
+router.use((err,_req,res,_next)=>{console.error('Cricket Club API:',err.message);res.status(500).json({error:err.message||'Server error. Please try again.'});});
 module.exports=router;
