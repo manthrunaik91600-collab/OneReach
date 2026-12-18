@@ -149,7 +149,7 @@ router.get('/matches',auth,async(_req,res,next)=>{
       const live=m.matchStarted===true&&!ended;
       const upcoming=Number.isFinite(start)&&start>=now-3*60*60*1000&&start<=horizon&&!ended;
       if(!live&&!upcoming)return null;
-      return {id:String(m.id),name,teams,date:m.date||'',dateTimeGMT:raw,matchType:m.matchType||'t20',status:status||(live?'Live':'Upcoming'),fantasyEnabled:m.fantasyEnabled===true,matchStarted:live,matchEnded:ended};
+      return {id:String(m.id),name,teams,venue:String(m.venue||''),date:m.date||'',dateTimeGMT:raw,matchType:m.matchType||'t20',status:status||(live?'Live':'Upcoming'),fantasyEnabled:m.fantasyEnabled===true,matchStarted:live,matchEnded:ended};
     }).filter(Boolean).sort((a,b)=>{if(a.matchStarted!==b.matchStarted)return a.matchStarted?-1:1;return Date.parse(a.dateTimeGMT)-Date.parse(b.dateTimeGMT);});
     res.set('Cache-Control','private, max-age=30');res.json({ok:true,matches});
   }catch(e){next(e);}
