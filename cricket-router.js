@@ -61,7 +61,8 @@ function setSession(res, userId) {
 }
 function currentUser(req) {
   if (!SESSION_SECRET) return null;
-  const raw = req.cookies?.or_cricket_session || '';
+  const cookieHeader=String(req.headers.cookie||'');
+  const raw=(cookieHeader.split(';').map(x=>x.trim()).find(x=>x.startsWith('or_cricket_session='))||'').slice('or_cricket_session='.length);
   const parts = raw.split('.');
   if (parts.length !== 2) return null;
   const expected = sign(parts[0]);
