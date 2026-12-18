@@ -22,6 +22,7 @@ app.use(express.urlencoded({ extended: true }));
 app.use('/uploads', express.static(UPLOAD_DIR));
 app.use('/api/cricket', require('./cricket-router'));
 app.get('/cricket', (_req, res) => res.sendFile(path.join(__dirname, 'cricket.html')));
+app.get('/cricket/admin', (_req, res) => res.sendFile(path.join(__dirname, 'cricket-admin.html')));
 app.use(express.static(__dirname, { index: 'index.html', dotfiles: 'ignore', setHeaders: (res, filePath) => {
   const blocked = ['server.js', 'package.json', 'render.yaml', 'README.md', '.gitignore'];
   if (blocked.includes(path.basename(filePath))) res.status(404);
