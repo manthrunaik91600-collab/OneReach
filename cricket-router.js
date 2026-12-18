@@ -77,9 +77,9 @@ async function auth(req,res,next) {
   try {
     await ready();
     const uid=currentUser(req);
-    if(!uid) return res.status(401).json({error:'ముందుగా Google ద్వారా లాగిన్ అవ్వండి.'});
+    if(!uid) return res.status(401).json({error:'Please sign in with Google first.'});
     const r=await pool.query('SELECT id,email,display_name,avatar_url FROM cricket_users WHERE id=$1',[uid]);
-    if(!r.rowCount) return res.status(401).json({error:'లాగిన్ సెషన్ చెల్లదు. మళ్లీ లాగిన్ అవ్వండి.'});
+    if(!r.rowCount) return res.status(401).json({error:'Your login session is invalid. Please sign in again.'});
     req.cricketUser=r.rows[0]; next();
   } catch(e) { next(e); }
 }
@@ -100,15 +100,15 @@ router.get('/config',(_req,res)=>res.json({googleConfigured:!!GOOGLE_CLIENT_ID,g
 router.post('/auth/google',async(req,res,next)=>{
   try {
     await ready();
-    if(!GOOGLE_CLIENT_ID || !SESSION_SECRET) return res.status(503).json({error:'Google login setup ఇంకా పూర్తి కాలేదు.'});
+    if(!GOOGLE_CLIENT_ID || !SESSION_SECRET) return res.status(503).json({error:'Google sign-in is not fully configured yet.'});
     const credential=String(req.body?.credential||'');
-    if(!credential || credential.length>10000) return res.status(400).json({error:'Google login token లేదు.'});
+    if(!credential || credential.length>10000) return res.status(400).json({error:'Google sign-in token is missing.'});
     const verifyUrl=new URL('https://oauth2.googleapis.com/tokeninfo');
     verifyUrl.searchParams.set('id_token',credential);
     const response=await fetch(verifyUrl,{signal:AbortSignal.timeout(10000)});
-    if(!response.ok) return res.status(401).json({error:'Google login ధృవీకరణ విఫలమైంది.'});
+    if(!response.ok) return res.status(401).json({error:'Google sign-in verification failed.'});
     const claims=await response.json();
-    if(claims.aud!==GOOGLE_CLIENT_ID || claims.email_verified!=='true' || !claims.sub || !claims.email) return res.status(401).json({error:'Google account ధృవీకరించబడలేదు.'});
+    if(claims.aud!==GOOGLE_CLIENT_ID || claims.email_verified!=='true' || !claims.sub || !claims.email) return res.status(401).json({error:'Google account could not be verified.'});
     const saved=await pool.query(`
       INSERT INTO cricket_users(google_sub,email,display_name,avatar_url)
       VALUES($1,lower($2),$3,$4)
@@ -149,20 +149,20 @@ router.get('/slots',auth,async(req,res,next)=>{
 router.post('/slots',auth,async(req,res,next)=>{
   try {
     const {matchId,matchName,matchType,matchDate,roster}=req.body||{};
-    if(!matchId||!matchName||!Array.isArray(roster)||roster.length<11) return res.status(400).json({error:'ఈ మ్యాచ్‌కు కనీసం 11 మంది ఆటగాళ్ల జాబితా అవసరం.'});
-    if(roster.length>60) return res.status(400).json({error:'ఆటగాళ్ల జాబితా పరిమితి మించిపోయింది.'});
+    if(!matchId||!matchName||!Array.isArray(roster)||roster.length<11) return res.status(400).json({error:'At least 11 players are required for this match.'});
+    if(roster.length>60) return res.status(400).json({error:'Player list exceeds the allowed limit.'});
     const players=roster.filter(p=>p&&p.id&&p.name).map(p=>({id:String(p.id).slice(0,100),name:String(p.name).slice(0,120),role:String(p.role||'Player').slice(0,40),team:String(p.team||'').slice(0,100)}));
-    if(players.length<11 || new Set(players.map(p=>p.id)).size!==players.length) return res.status(400).json({error:'ఆటగాళ్ల జాబితా సరైనది కాదు.'});
+    if(players.length<11 || new Set(players.map(p=>p.id)).size!==players.length) return res.status(400).json({error:'The player list is invalid.'});
     let code;
     for(let i=0;i<5;i++){code=safeCode();try{const r=await pool.query('INSERT INTO cricket_slots(code,match_id,match_name,match_type,match_date,roster,owner_id) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id,code,match_id,match_name,match_type,match_date,status,created_at',[code,String(matchId).slice(0,120),String(matchName).slice(0,200),String(matchType||'t20').slice(0,20),String(matchDate||'').slice(0,30),JSON.stringify(players),req.cricketUser.id]);return res.status(201).json({ok:true,slot:r.rows[0]});}catch(e){if(e.code!=='23505')throw e;}}
-    throw new Error('ప్రైవేట్ కోడ్ సృష్టించలేకపోయాం. మళ్లీ ప్రయత్నించండి.');
+    throw new Error('Could not create a private invite code. Please try again.');
   }catch(e){next(e);}
 });
 router.post('/slots/:code/join',auth,async(req,res,next)=>{
   try {
     const code=String(req.params.code||'').toUpperCase().replace(/[^A-F0-9]/g,'').slice(0,8);
     const r=await pool.query(`UPDATE cricket_slots SET guest_id=$1,status='locked',updated_at=now() WHERE code=$2 AND owner_id<>$1 AND guest_id IS NULL AND status='open' RETURNING id,code,match_id,match_name,match_type,match_date,roster,owner_id,guest_id,status`,[req.cricketUser.id,code]);
-    if(!r.rowCount) return res.status(409).json({error:'ఈ కోడ్ తప్పు కావచ్చు లేదా ఈ స్లాట్‌లో ఇప్పటికే ఇద్దరు ఉన్నారు.'});
+    if(!r.rowCount) return res.status(409).json({error:'This code is invalid or the match already has two players.'});
     res.json({ok:true,slot:r.rows[0]});
   }catch(e){next(e);}
 });
@@ -173,7 +173,7 @@ router.get('/slots/:code',auth,async(req,res,next)=>{
       u1.display_name AS owner_name,u2.display_name AS guest_name
       FROM cricket_slots s JOIN cricket_users u1 ON u1.id=s.owner_id LEFT JOIN cricket_users u2 ON u2.id=s.guest_id
       WHERE s.code=$1 AND (s.owner_id=$2 OR s.guest_id=$2)`,[code,req.cricketUser.id]);
-    if(!r.rowCount)return res.status(404).json({error:'స్లాట్ దొరకలేదు లేదా నీకు యాక్సెస్ లేదు.'});
+    if(!r.rowCount)return res.status(404).json({error:'Match not found or you do not have access.'});
     const slot=r.rows[0],teams=await pool.query('SELECT user_id,player_ids,captain_id,vice_captain_id,total_points,updated_at FROM cricket_teams WHERE slot_id=$1',[slot.id]);
     res.json({ok:true,slot,teams:teams.rows});
   }catch(e){next(e);}
@@ -182,10 +182,10 @@ router.put('/slots/:code/team',auth,async(req,res,next)=>{
   try{
     const code=String(req.params.code||'').toUpperCase().slice(0,8),{playerIds,captainId,viceCaptainId}=req.body||{};
     const slotResult=await pool.query('SELECT * FROM cricket_slots WHERE code=$1 AND (owner_id=$2 OR guest_id=$2)',[code,req.cricketUser.id]);
-    if(!slotResult.rowCount)return res.status(404).json({error:'స్లాట్ దొరకలేదు.'});
+    if(!slotResult.rowCount)return res.status(404).json({error:'Match not found.'});
     const slot=slotResult.rows[0],roster=slot.roster||[],ids=Array.isArray(playerIds)?playerIds.map(String):[];
-    if(ids.length!==11||new Set(ids).size!==11||ids.some(id=>!roster.some(p=>p.id===id)))return res.status(400).json({error:'సరిగ్గా 11 మంది ఆటగాళ్లను ఎంచుకోండి.'});
-    if(!ids.includes(String(captainId))||!ids.includes(String(viceCaptainId))||captainId===viceCaptainId)return res.status(400).json({error:'కెప్టెన్, వైస్ కెప్టెన్‌ను వేరువేరుగా ఎంచుకోండి.'});
+    if(ids.length!==11||new Set(ids).size!==11||ids.some(id=>!roster.some(p=>p.id===id)))return res.status(400).json({error:'Please select exactly 11 players.'});
+    if(!ids.includes(String(captainId))||!ids.includes(String(viceCaptainId))||captainId===viceCaptainId)return res.status(400).json({error:'Captain and Vice-Captain must be different players.'});
     if(slot.status==='completed')return res.status(409).json({error:'ఈ మ్యాచ్ స్లాట్ ముగిసింది.'});
     const result=await pool.query(`INSERT INTO cricket_teams(slot_id,user_id,player_ids,captain_id,vice_captain_id)
       VALUES($1,$2,$3,$4,$5) ON CONFLICT(slot_id,user_id) DO UPDATE SET player_ids=EXCLUDED.player_ids,captain_id=EXCLUDED.captain_id,vice_captain_id=EXCLUDED.vice_captain_id,updated_at=now()
@@ -197,7 +197,7 @@ router.get('/slots/:code/points',auth,async(req,res,next)=>{
   try{
     const code=String(req.params.code||'').toUpperCase().slice(0,8);
     const sr=await pool.query('SELECT * FROM cricket_slots WHERE code=$1 AND (owner_id=$2 OR guest_id=$2)',[code,req.cricketUser.id]);
-    if(!sr.rowCount)return res.status(404).json({error:'స్లాట్ దొరకలేదు.'});
+    if(!sr.rowCount)return res.status(404).json({error:'Match not found.'});
     const slot=sr.rows[0], data=await cricketApi('match_points',{id:slot.match_id,offset:0});
     const byName=new Map();
     for(const inn of (data?.innings||[])){
