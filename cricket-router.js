@@ -123,8 +123,46 @@ router.post('/auth/logout',(req,res)=>{res.clearCookie('or_cricket_session',{htt
 router.get('/me',auth,(req,res)=>res.json({ok:true,user:req.cricketUser}));
 router.get('/matches',auth,async(_req,res,next)=>{
   try {
-    const data=await cricketApi('currentMatches',{offset:0});
-    const matches=(Array.isArray(data)?data:[]).filter(m=>m && m.id && Array.isArray(m.teams)).map(m=>({id:m.id,name:m.name,teams:m.teams,date:m.date||'',dateTimeGMT:m.dateTimeGMT||'',matchType:m.matchType||'t20',status:m.status||'',fantasyEnabled:!!m.fantasyEnabled}));
+    // Combine the fixtures feed with the live feed: currentMatches alone omits upcoming fixtures
+    // and can retain rain/stoppage matches. Deduplicate by provider match ID.
+    const results=await Promise.allSettled([
+      cricketApi('matches',{offset:0}),
+      cricketApi('currentMatches',{offset:0})
+    ]);
+    const all=[];
+    const seen=new Set();
+    for(const result of results){
+      if(result.status!=='fulfilled' || !Array.isArray(result.value)) continue;
+      for(const match of result.value){
+        if(!match || !match.id || !Array.isArray(match.teams)) continue;
+        if(seen.has(String(match.id))) continue;
+        seen.add(String(match.id));
+        all.push(match);
+      }
+    }
+    if(!all.length && results.every(r=>r.status==='rejected')){
+      throw results[0].reason || results[1].reason || new Error('Cricket fixtures are temporarily unavailable.');
+    }
+    const now=Date.now(), horizon=now+10*24*60*60*1000;
+    const endedStatus=/\\b(won by|lost by|tied|drawn|no result|abandoned|cancelled|match completed|completed)\\b/i;
+    const matches=all.map(m=>{
+      const teams=m.teams.map(x=>String(x||'').trim()).filter(Boolean);
+      const name=teams.length>=2 ? teams.slice(0,2).join(' vs ') : String(m.name||'Cricket Match');
+      const start=Date.parse(m.dateTimeGMT||m.date||'');
+      const status=String(m.status||'').trim();
+      const ended=m.matchEnded===true || endedStatus.test(status);
+      const live=m.matchStarted===true && m.matchEnded!==true && !ended;
+      const upcoming=Number.isFinite(start) && start>=now-30*60*1000 && start<=horizon && !ended;
+      if(!live && !upcoming) return null;
+      return {
+        id:String(m.id),name,teams,date:m.date||'',dateTimeGMT:m.dateTimeGMT||'',
+        matchType:m.matchType||'t20',status:status||(live?'Live':'Upcoming'),
+        fantasyEnabled:!!m.fantasyEnabled,matchStarted:!!m.matchStarted,matchEnded:!!m.matchEnded
+      };
+    }).filter(Boolean).sort((a,b)=>{
+      if(a.matchStarted!==b.matchStarted) return a.matchStarted?-1:1;
+      return Date.parse(a.dateTimeGMT||a.date||'')-Date.parse(b.dateTimeGMT||b.date||'');
+    });
     res.set('Cache-Control','private, max-age=60');res.json({ok:true,matches});
   }catch(e){next(e);}
 });
