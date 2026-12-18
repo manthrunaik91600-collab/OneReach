@@ -182,10 +182,10 @@ router.get('/slots',auth,async(req,res,next)=>{
 router.post('/slots',auth,async(req,res,next)=>{
   try {
     const {matchId,matchName,matchType,matchDate,roster}=req.body||{};
-    if(!matchId||!matchName||!Array.isArray(roster)||roster.length<11) return res.status(400).json({error:'At least 11 players are required for this match.'});
+    if(!matchId||!matchName||!Array.isArray(roster)) return res.status(400).json({error:'Match details are required.'});
     if(roster.length>60) return res.status(400).json({error:'Player list exceeds the allowed limit.'});
     const players=roster.filter(p=>p&&p.id&&p.name).map(p=>({id:String(p.id).slice(0,100),name:String(p.name).slice(0,120),role:String(p.role||'Player').slice(0,40),team:String(p.team||'').slice(0,100)}));
-    if(players.length<11 || new Set(players.map(p=>p.id)).size!==players.length) return res.status(400).json({error:'The player list is invalid.'});
+    if((players.length!==0&&players.length<11) || new Set(players.map(p=>p.id)).size!==players.length) return res.status(400).json({error:'The player list is invalid.'});
     let code;
     for(let i=0;i<5;i++){code=safeCode();try{const r=await pool.query('INSERT INTO cricket_slots(code,match_id,match_name,match_type,match_date,roster,owner_id) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id,code,match_id,match_name,match_type,match_date,status,created_at',[code,String(matchId).slice(0,120),String(matchName).slice(0,200),String(matchType||'t20').slice(0,20),String(matchDate||'').slice(0,30),JSON.stringify(players),req.cricketUser.id]);return res.status(201).json({ok:true,slot:r.rows[0]});}catch(e){if(e.code!=='23505')throw e;}}
     throw new Error('Could not create a private invite code. Please try again.');
@@ -198,6 +198,23 @@ router.post('/slots/:code/join',auth,async(req,res,next)=>{
     if(!r.rowCount) return res.status(409).json({error:'This code is invalid or the match already has two players.'});
     res.json({ok:true,slot:r.rows[0]});
   }catch(e){next(e);}
+});
+router.get('/slots/:code/squad',auth,async(req,res,next)=>{
+  try{
+    const code=String(req.params.code||'').toUpperCase().slice(0,8);
+    const sr=await pool.query('SELECT id,match_id,roster FROM cricket_slots WHERE code=$1 AND (owner_id=$2 OR guest_id=$2)',[code,req.cricketUser.id]);
+    if(!sr.rowCount)return res.status(404).json({error:'Match not found or you do not have access.'});
+    const data=await cricketApi('match_squad',{id:sr.rows[0].match_id,offset:0});
+    const raw=Array.isArray(data)?data:(Array.isArray(data?.teams)?data.teams:(Array.isArray(data?.team)?data.team:[]));
+    const teams=raw.map(t=>{
+      const teamName=String(t.teamName||t.name||'');
+      const players=(Array.isArray(t.players)?t.players:[]).map(p=>({id:String(p.id||p.pid||p.playerId||p.name||''),name:String(p.name||p.fullName||''),role:String(p.role||p.playingRole||'Player'),team:teamName})).filter(p=>p.id&&p.name);
+      return {teamName,players};
+    }).filter(t=>t.players.length);
+    const roster=teams.flatMap(t=>t.players);
+    if(roster.length>=11)await pool.query('UPDATE cricket_slots SET roster=$1,updated_at=now() WHERE id=$2',[JSON.stringify(roster),sr.rows[0].id]);
+    res.json({ok:true,teams,roster:roster.length>=11?roster:(sr.rows[0].roster||[]),playersAvailable:roster.length>=11,playerCount:roster.length});
+  }catch(e){res.status(502).json({error:'The provider has not published a fantasy squad for this match yet. The private room is ready; player selection will open when the official squad is available.'});}
 });
 router.get('/slots/:code',auth,async(req,res,next)=>{
   try{
