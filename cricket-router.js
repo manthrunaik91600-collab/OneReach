@@ -144,7 +144,7 @@ router.get('/matches',auth,async(_req,res,next)=>{
       throw results[0].reason || results[1].reason || new Error('Cricket fixtures are temporarily unavailable.');
     }
     const now=Date.now(), horizon=now+10*24*60*60*1000;
-    const endedStatus=/\\b(won by|lost by|tied|drawn|no result|abandoned|cancelled|match completed|completed)\\b/i;
+    const endedStatus=/\b(won by|lost by|tied|drawn|no result|abandoned|cancelled|match completed|completed)\b/i;
     const matches=all.map(m=>{
       const teams=m.teams.map(x=>String(x||'').trim()).filter(Boolean);
       const name=teams.length>=2 ? teams.slice(0,2).join(' vs ') : String(m.name||'Cricket Match');
