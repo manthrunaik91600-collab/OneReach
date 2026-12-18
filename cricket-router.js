@@ -124,49 +124,32 @@ router.post('/auth/logout',(req,res)=>{res.clearCookie('or_cricket_session',{htt
 router.get('/me',auth,(req,res)=>res.json({ok:true,user:req.cricketUser}));
 router.get('/matches',auth,async(_req,res,next)=>{
   try {
-    // Combine the fixtures feed with the live feed: currentMatches alone omits upcoming fixtures
-    // and can retain rain/stoppage matches. Deduplicate by provider match ID.
     const results=await Promise.allSettled([
-      cricketApi('matches',{offset:0}),
-      cricketApi('matches',{offset:25}),
-      cricketApi('matches',{offset:50}),
+      cricketApi('matches',{offset:0}),cricketApi('matches',{offset:25}),
+      cricketApi('matches',{offset:50}),cricketApi('matches',{offset:75}),
       cricketApi('currentMatches',{offset:0})
     ]);
-    const all=[];
-    const seen=new Set();
+    const all=[],seen=new Set();
     for(const result of results){
-      if(result.status!=='fulfilled' || !Array.isArray(result.value)) continue;
-      for(const match of result.value){
-        if(!match || !match.id || !Array.isArray(match.teams)) continue;
-        if(seen.has(String(match.id))) continue;
-        seen.add(String(match.id));
-        all.push(match);
-      }
+      if(result.status!=='fulfilled'||!Array.isArray(result.value))continue;
+      for(const m of result.value){if(!m?.id||!Array.isArray(m.teams)||seen.has(String(m.id)))continue;seen.add(String(m.id));all.push(m);}
     }
-    if(!all.length && results.every(r=>r.status==='rejected')){
-      throw results[0].reason || results[1].reason || new Error('Cricket fixtures are temporarily unavailable.');
-    }
-    const now=Date.now(), horizon=now+10*24*60*60*1000;
+    if(!all.length&&results.every(x=>x.status==='rejected'))throw results.find(x=>x.status==='rejected').reason;
+    const now=Date.now(),horizon=now+7*24*60*60*1000;
     const endedStatus=/\b(won by|lost by|tied|drawn|no result|abandoned|cancelled|match completed|completed)\b/i;
     const matches=all.map(m=>{
       const teams=m.teams.map(x=>String(x||'').trim()).filter(Boolean);
-      const name=teams.length>=2 ? teams.slice(0,2).join(' vs ') : String(m.name||'Cricket Match');
-      const start=Date.parse(m.dateTimeGMT||m.date||'');
-      const status=String(m.status||'').trim();
-      const ended=m.matchEnded===true || endedStatus.test(status);
-      const live=m.matchStarted===true && m.matchEnded!==true && !ended;
-      const upcoming=Number.isFinite(start) && start>=now-30*60*1000 && start<=horizon && !ended;
-      if(!live && !upcoming) return null;
-      return {
-        id:String(m.id),name,teams,date:m.date||'',dateTimeGMT:m.dateTimeGMT||'',
-        matchType:m.matchType||'t20',status:status||(live?'Live':'Upcoming'),
-        fantasyEnabled:!!m.fantasyEnabled,matchStarted:!!m.matchStarted,matchEnded:!!m.matchEnded
-      };
-    }).filter(Boolean).sort((a,b)=>{
-      if(a.matchStarted!==b.matchStarted) return a.matchStarted?-1:1;
-      return Date.parse(a.dateTimeGMT||a.date||'')-Date.parse(b.dateTimeGMT||b.date||'');
-    });
-    res.set('Cache-Control','private, max-age=60');res.json({ok:true,matches});
+      const name=teams.length>=2?teams.slice(0,2).join(' vs '):String(m.name||'Cricket Match');
+      let raw=String(m.dateTimeGMT||'');
+      if(raw&&!/(Z|[+-]\d{2}:?\d{2})$/i.test(raw))raw+='Z';
+      const start=Date.parse(raw||m.date||'');
+      const status=String(m.status||'').trim(),ended=m.matchEnded===true||endedStatus.test(status);
+      const live=m.matchStarted===true&&!ended;
+      const upcoming=Number.isFinite(start)&&start>=now-3*60*60*1000&&start<=horizon&&!ended;
+      if((!live&&!upcoming)||m.fantasyEnabled!==true)return null;
+      return {id:String(m.id),name,teams,date:m.date||'',dateTimeGMT:raw,matchType:m.matchType||'t20',status:status||(live?'Live':'Upcoming'),fantasyEnabled:true,matchStarted:live,matchEnded:ended};
+    }).filter(Boolean).sort((a,b)=>{if(a.matchStarted!==b.matchStarted)return a.matchStarted?-1:1;return Date.parse(a.dateTimeGMT)-Date.parse(b.dateTimeGMT);});
+    res.set('Cache-Control','private, max-age=30');res.json({ok:true,matches});
   }catch(e){next(e);}
 });
 router.get('/matches/:id/squad',auth,async(req,res,next)=>{
