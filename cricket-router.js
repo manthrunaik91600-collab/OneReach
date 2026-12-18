@@ -126,7 +126,9 @@ router.get('/matches',auth,async(_req,res,next)=>{
   try {
     const results=await Promise.allSettled([
       cricketApi('matches',{offset:0}),cricketApi('matches',{offset:25}),
-      cricketApi('matches',{offset:50}),cricketApi('matches',{offset:75}),
+      cricketApi('matches',{offset:50}),cricketApi('matches',{offset:75}),cricketApi('matches',{offset:100}),
+      cricketApi('matches',{offset:125}),cricketApi('matches',{offset:150}),
+      cricketApi('matches',{offset:175}),cricketApi('matches',{offset:200}),
       cricketApi('currentMatches',{offset:0})
     ]);
     const all=[],seen=new Set();
