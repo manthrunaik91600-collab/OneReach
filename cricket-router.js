@@ -80,6 +80,7 @@ async function auth(req,res,next) {
     if(!uid) return res.status(401).json({error:'Please sign in with Google first.'});
     const r=await pool.query('SELECT id,email,display_name,avatar_url FROM cricket_users WHERE id=$1',[uid]);
     if(!r.rowCount) return res.status(401).json({error:'Your login session is invalid. Please sign in again.'});
+    await pool.query('UPDATE cricket_users SET last_seen_at=now() WHERE id=$1',[uid]);
     req.cricketUser=r.rows[0]; next();
   } catch(e) { next(e); }
 }
@@ -127,6 +128,8 @@ router.get('/matches',auth,async(_req,res,next)=>{
     // and can retain rain/stoppage matches. Deduplicate by provider match ID.
     const results=await Promise.allSettled([
       cricketApi('matches',{offset:0}),
+      cricketApi('matches',{offset:25}),
+      cricketApi('matches',{offset:50}),
       cricketApi('currentMatches',{offset:0})
     ]);
     const all=[];
@@ -170,9 +173,18 @@ router.get('/matches/:id/squad',auth,async(req,res,next)=>{
   try {
     const id=String(req.params.id||'').slice(0,100);
     const data=await cricketApi('match_squad',{id,offset:0});
-    const teams=(Array.isArray(data)?data:[]).map(t=>({teamName:String(t.teamName||''),players:(t.players||[]).map(p=>({id:String(p.id||p.name),name:String(p.name||''),role:String(p.role||'Player'),team:String(t.teamName||'')}))}));
-    res.json({ok:true,teams});
-  }catch(e){next(e);}
+    const raw=Array.isArray(data)?data:(Array.isArray(data?.teams)?data.teams:(Array.isArray(data?.team)?data.team:[]));
+    const teams=raw.map(t=>{
+      const teamName=String(t.teamName||t.name||'');
+      const players=(Array.isArray(t.players)?t.players:[]).map(p=>({id:String(p.id||p.pid||p.playerId||p.name||''),name:String(p.name||p.fullName||''),role:String(p.role||p.playingRole||'Player'),team:teamName})).filter(p=>p.id&&p.name);
+      return {teamName,players};
+    }).filter(t=>t.players.length);
+    const count=teams.reduce((n,t)=>n+t.players.length,0);
+    res.json({ok:true,teams,playerCount:count,playersAvailable:count>=11,reason:count<11?'The cricket data provider has not published a complete fantasy squad for this fixture yet.': ''});
+  }catch(e){
+    const message=/fantasy|squad|not available|not found|plan|subscription/i.test(e.message)?'The cricket data provider has not published a fantasy squad for this fixture yet. Please choose another fantasy-enabled match.':e.message;
+    res.status(502).json({error:message});
+  }
 });
 router.get('/slots',auth,async(req,res,next)=>{
   try{
@@ -260,6 +272,34 @@ router.get('/slots/:code/points',auth,async(req,res,next)=>{
     });
     for(const t of scored)await pool.query('UPDATE cricket_teams SET total_points=$1,updated_at=now() WHERE slot_id=$2 AND user_id=$3',[t.totalPoints,slot.id,t.userId]);
     res.json({ok:true,matchStatus:data?.status||'',scored,updatedAt:new Date().toISOString()});
+  }catch(e){next(e);}
+});
+
+router.get('/admin/overview',async(req,res,next)=>{
+  try{
+    const expected=process.env.ADMIN_PASSWORD||'';
+    const supplied=String(req.headers['x-admin-password']||'');
+    if(!expected) return res.status(503).json({error:'Admin access is not configured.'});
+    const a=Buffer.from(supplied),b=Buffer.from(expected);
+    if(a.length!==b.length||!crypto.timingSafeEqual(a,b)) return res.status(401).json({error:'Incorrect admin password.'});
+    await ready();
+    const [users,slots]=await Promise.all([
+      pool.query(`SELECT u.id,u.email,u.display_name,u.avatar_url,u.created_at,u.last_seen_at,
+        COUNT(DISTINCT s.id)::int AS match_rooms
+        FROM cricket_users u LEFT JOIN cricket_slots s ON s.owner_id=u.id OR s.guest_id=u.id
+        GROUP BY u.id ORDER BY u.last_seen_at DESC`),
+      pool.query(`SELECT s.id,s.code,s.match_id,s.match_name,s.match_type,s.match_date,s.status,s.created_at,
+        owner.email AS owner_email,owner.display_name AS owner_name,
+        guest.email AS guest_email,guest.display_name AS guest_name,
+        COUNT(DISTINCT t.user_id)::int AS teams_saved
+        FROM cricket_slots s JOIN cricket_users owner ON owner.id=s.owner_id
+        LEFT JOIN cricket_users guest ON guest.id=s.guest_id
+        LEFT JOIN cricket_teams t ON t.slot_id=s.id
+        GROUP BY s.id,owner.email,owner.display_name,guest.email,guest.display_name
+        ORDER BY s.created_at DESC LIMIT 500`)
+    ]);
+    res.set('Cache-Control','no-store');
+    res.json({ok:true,users:users.rows,slots:slots.rows,totals:{users:users.rowCount,rooms:slots.rowCount,openRooms:slots.rows.filter(x=>x.status==='open').length}});
   }catch(e){next(e);}
 });
 router.use((err,_req,res,_next)=>{console.error('Cricket Club API:',err.message);res.status(500).json({error:err.message||'Server error. Please try again.'});});
