@@ -1,0 +1,228 @@
+const express = require('express');
+const crypto = require('crypto');
+const { Pool } = require('pg');
+
+const router = express.Router();
+const pool = process.env.DATABASE_URL ? new Pool({connectionString:process.env.DATABASE_URL, max:5, connectionTimeoutMillis:8000, ssl:process.env.DATABASE_URL.includes('render.com') ? {rejectUnauthorized:false} : undefined}) : null;
+const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || '';
+const SESSION_SECRET = process.env.CRICKET_SESSION_SECRET || process.env.ADMIN_PASSWORD || '';
+const API_KEY = process.env.CRICKET_API_KEY || '';
+let schemaReady;
+
+function ready() {
+  if (!pool) throw new Error('DATABASE_URL is not configured. Persistent cricket storage is unavailable.');
+  if (!schemaReady) schemaReady = pool.query(`
+    CREATE TABLE IF NOT EXISTS cricket_users (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      google_sub text UNIQUE NOT NULL,
+      email text UNIQUE NOT NULL,
+      display_name text NOT NULL,
+      avatar_url text NOT NULL DEFAULT '',
+      created_at timestamptz NOT NULL DEFAULT now(),
+      last_seen_at timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE TABLE IF NOT EXISTS cricket_slots (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      code text UNIQUE NOT NULL,
+      match_id text NOT NULL,
+      match_name text NOT NULL,
+      match_type text NOT NULL DEFAULT 't20',
+      match_date text NOT NULL DEFAULT '',
+      roster jsonb NOT NULL DEFAULT '[]'::jsonb,
+      owner_id uuid NOT NULL REFERENCES cricket_users(id),
+      guest_id uuid REFERENCES cricket_users(id),
+      status text NOT NULL DEFAULT 'open' CHECK (status IN ('open','locked','completed')),
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE TABLE IF NOT EXISTS cricket_teams (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      slot_id uuid NOT NULL REFERENCES cricket_slots(id) ON DELETE CASCADE,
+      user_id uuid NOT NULL REFERENCES cricket_users(id),
+      player_ids jsonb NOT NULL DEFAULT '[]'::jsonb,
+      captain_id text NOT NULL,
+      vice_captain_id text NOT NULL,
+      total_points numeric NOT NULL DEFAULT 0,
+      updated_at timestamptz NOT NULL DEFAULT now(),
+      UNIQUE(slot_id,user_id)
+    );
+    CREATE INDEX IF NOT EXISTS cricket_slots_owner_idx ON cricket_slots(owner_id);
+    CREATE INDEX IF NOT EXISTS cricket_teams_slot_idx ON cricket_teams(slot_id);
+  `);
+  return schemaReady;
+}
+function sign(value) {
+  return crypto.createHmac('sha256', SESSION_SECRET).update(value).digest('base64url');
+}
+function setSession(res, userId) {
+  const payload = Buffer.from(JSON.stringify({uid:userId, exp:Date.now()+30*24*60*60*1000})).toString('base64url');
+  const value = payload+'.'+sign(payload);
+  res.cookie('or_cricket_session', value, {httpOnly:true,secure:true,sameSite:'lax',path:'/api/cricket',maxAge:30*24*60*60*1000});
+}
+function currentUser(req) {
+  if (!SESSION_SECRET) return null;
+  const cookieHeader=String(req.headers.cookie||'');
+  const raw=(cookieHeader.split(';').map(x=>x.trim()).find(x=>x.startsWith('or_cricket_session='))||'').slice('or_cricket_session='.length);
+  const parts = raw.split('.');
+  if (parts.length !== 2) return null;
+  const expected = sign(parts[0]);
+  const a=Buffer.from(parts[1]), b=Buffer.from(expected);
+  if(a.length!==b.length || !crypto.timingSafeEqual(a,b)) return null;
+  try {
+    const p=JSON.parse(Buffer.from(parts[0],'base64url').toString());
+    return p.exp>Date.now() ? p.uid : null;
+  } catch { return null; }
+}
+async function auth(req,res,next) {
+  try {
+    await ready();
+    const uid=currentUser(req);
+    if(!uid) return res.status(401).json({error:'ముందుగా Google ద్వారా లాగిన్ అవ్వండి.'});
+    const r=await pool.query('SELECT id,email,display_name,avatar_url FROM cricket_users WHERE id=$1',[uid]);
+    if(!r.rowCount) return res.status(401).json({error:'లాగిన్ సెషన్ చెల్లదు. మళ్లీ లాగిన్ అవ్వండి.'});
+    req.cricketUser=r.rows[0]; next();
+  } catch(e) { next(e); }
+}
+function safeCode(){ return crypto.randomBytes(4).toString('hex').toUpperCase(); }
+async function cricketApi(endpoint, params={}) {
+  if(!API_KEY) throw new Error('CRICKET_API_KEY is not configured. Live match data is not connected yet.');
+  const url=new URL('https://api.cricapi.com/v1/'+endpoint);
+  url.searchParams.set('apikey',API_KEY);
+  for(const [k,v] of Object.entries(params)) if(v!==undefined && v!==null) url.searchParams.set(k,String(v));
+  const response=await fetch(url,{signal:AbortSignal.timeout(12000)});
+  if(!response.ok) throw new Error('Cricket data provider returned HTTP '+response.status);
+  const body=await response.json();
+  if(body.status!=='success') throw new Error(body.reason || 'Cricket data is temporarily unavailable.');
+  return body.data;
+}
+router.get('/health',async(_req,res)=>{try{await ready();await pool.query('SELECT 1');res.json({ok:true,database:'connected',persistentStorage:true});}catch(e){res.status(503).json({ok:false,database:'unavailable',error:e.message});}});
+router.get('/config',(_req,res)=>res.json({googleConfigured:!!GOOGLE_CLIENT_ID,googleClientId:GOOGLE_CLIENT_ID,cricketApiConfigured:!!API_KEY,storageConfigured:!!pool}));
+router.post('/auth/google',async(req,res,next)=>{
+  try {
+    await ready();
+    if(!GOOGLE_CLIENT_ID || !SESSION_SECRET) return res.status(503).json({error:'Google login setup ఇంకా పూర్తి కాలేదు.'});
+    const credential=String(req.body?.credential||'');
+    if(!credential || credential.length>10000) return res.status(400).json({error:'Google login token లేదు.'});
+    const verifyUrl=new URL('https://oauth2.googleapis.com/tokeninfo');
+    verifyUrl.searchParams.set('id_token',credential);
+    const response=await fetch(verifyUrl,{signal:AbortSignal.timeout(10000)});
+    if(!response.ok) return res.status(401).json({error:'Google login ధృవీకరణ విఫలమైంది.'});
+    const claims=await response.json();
+    if(claims.aud!==GOOGLE_CLIENT_ID || claims.email_verified!=='true' || !claims.sub || !claims.email) return res.status(401).json({error:'Google account ధృవీకరించబడలేదు.'});
+    const saved=await pool.query(`
+      INSERT INTO cricket_users(google_sub,email,display_name,avatar_url)
+      VALUES($1,lower($2),$3,$4)
+      ON CONFLICT(google_sub) DO UPDATE SET email=lower(EXCLUDED.email),display_name=EXCLUDED.display_name,avatar_url=EXCLUDED.avatar_url,last_seen_at=now()
+      RETURNING id,email,display_name,avatar_url
+    `,[claims.sub,claims.email,String(claims.name||claims.email).slice(0,120),String(claims.picture||'').slice(0,1000)]);
+    setSession(res,saved.rows[0].id);
+    res.json({ok:true,user:saved.rows[0]});
+  } catch(e){next(e);}
+});
+router.post('/auth/logout',(req,res)=>{res.clearCookie('or_cricket_session',{httpOnly:true,secure:true,sameSite:'lax',path:'/api/cricket'});res.json({ok:true});});
+router.get('/me',auth,(req,res)=>res.json({ok:true,user:req.cricketUser}));
+router.get('/matches',auth,async(_req,res,next)=>{
+  try {
+    const data=await cricketApi('currentMatches',{offset:0});
+    const matches=(Array.isArray(data)?data:[]).filter(m=>m && m.id && Array.isArray(m.teams)).map(m=>({id:m.id,name:m.name,teams:m.teams,date:m.date||'',dateTimeGMT:m.dateTimeGMT||'',matchType:m.matchType||'t20',status:m.status||'',fantasyEnabled:!!m.fantasyEnabled}));
+    res.set('Cache-Control','private, max-age=60');res.json({ok:true,matches});
+  }catch(e){next(e);}
+});
+router.get('/matches/:id/squad',auth,async(req,res,next)=>{
+  try {
+    const id=String(req.params.id||'').slice(0,100);
+    const data=await cricketApi('match_squad',{id,offset:0});
+    const teams=(Array.isArray(data)?data:[]).map(t=>({teamName:String(t.teamName||''),players:(t.players||[]).map(p=>({id:String(p.id||p.name),name:String(p.name||''),role:String(p.role||'Player'),team:String(t.teamName||'')}))}));
+    res.json({ok:true,teams});
+  }catch(e){next(e);}
+});
+router.get('/slots',auth,async(req,res,next)=>{
+  try{
+    const r=await pool.query(`SELECT s.code,s.match_name,s.match_date,s.status,s.created_at,
+      CASE WHEN s.owner_id=$1 THEN 'owner' ELSE 'guest' END AS my_role,
+      u1.display_name AS owner_name,u2.display_name AS guest_name
+      FROM cricket_slots s JOIN cricket_users u1 ON u1.id=s.owner_id LEFT JOIN cricket_users u2 ON u2.id=s.guest_id
+      WHERE s.owner_id=$1 OR s.guest_id=$1 ORDER BY s.created_at DESC LIMIT 30`,[req.cricketUser.id]);
+    res.json({ok:true,slots:r.rows});
+  }catch(e){next(e);}
+});
+router.post('/slots',auth,async(req,res,next)=>{
+  try {
+    const {matchId,matchName,matchType,matchDate,roster}=req.body||{};
+    if(!matchId||!matchName||!Array.isArray(roster)||roster.length<11) return res.status(400).json({error:'ఈ మ్యాచ్‌కు కనీసం 11 మంది ఆటగాళ్ల జాబితా అవసరం.'});
+    if(roster.length>60) return res.status(400).json({error:'ఆటగాళ్ల జాబితా పరిమితి మించిపోయింది.'});
+    const players=roster.filter(p=>p&&p.id&&p.name).map(p=>({id:String(p.id).slice(0,100),name:String(p.name).slice(0,120),role:String(p.role||'Player').slice(0,40),team:String(p.team||'').slice(0,100)}));
+    if(players.length<11 || new Set(players.map(p=>p.id)).size!==players.length) return res.status(400).json({error:'ఆటగాళ్ల జాబితా సరైనది కాదు.'});
+    let code;
+    for(let i=0;i<5;i++){code=safeCode();try{const r=await pool.query('INSERT INTO cricket_slots(code,match_id,match_name,match_type,match_date,roster,owner_id) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id,code,match_id,match_name,match_type,match_date,status,created_at',[code,String(matchId).slice(0,120),String(matchName).slice(0,200),String(matchType||'t20').slice(0,20),String(matchDate||'').slice(0,30),JSON.stringify(players),req.cricketUser.id]);return res.status(201).json({ok:true,slot:r.rows[0]});}catch(e){if(e.code!=='23505')throw e;}}
+    throw new Error('ప్రైవేట్ కోడ్ సృష్టించలేకపోయాం. మళ్లీ ప్రయత్నించండి.');
+  }catch(e){next(e);}
+});
+router.post('/slots/:code/join',auth,async(req,res,next)=>{
+  try {
+    const code=String(req.params.code||'').toUpperCase().replace(/[^A-F0-9]/g,'').slice(0,8);
+    const r=await pool.query(`UPDATE cricket_slots SET guest_id=$1,status='locked',updated_at=now() WHERE code=$2 AND owner_id<>$1 AND guest_id IS NULL AND status='open' RETURNING id,code,match_id,match_name,match_type,match_date,roster,owner_id,guest_id,status`,[req.cricketUser.id,code]);
+    if(!r.rowCount) return res.status(409).json({error:'ఈ కోడ్ తప్పు కావచ్చు లేదా ఈ స్లాట్‌లో ఇప్పటికే ఇద్దరు ఉన్నారు.'});
+    res.json({ok:true,slot:r.rows[0]});
+  }catch(e){next(e);}
+});
+router.get('/slots/:code',auth,async(req,res,next)=>{
+  try{
+    const code=String(req.params.code||'').toUpperCase().slice(0,8);
+    const r=await pool.query(`SELECT s.id,s.code,s.match_id,s.match_name,s.match_type,s.match_date,s.roster,s.owner_id,s.guest_id,s.status,s.created_at,
+      u1.display_name AS owner_name,u2.display_name AS guest_name
+      FROM cricket_slots s JOIN cricket_users u1 ON u1.id=s.owner_id LEFT JOIN cricket_users u2 ON u2.id=s.guest_id
+      WHERE s.code=$1 AND (s.owner_id=$2 OR s.guest_id=$2)`,[code,req.cricketUser.id]);
+    if(!r.rowCount)return res.status(404).json({error:'స్లాట్ దొరకలేదు లేదా నీకు యాక్సెస్ లేదు.'});
+    const slot=r.rows[0],teams=await pool.query('SELECT user_id,player_ids,captain_id,vice_captain_id,total_points,updated_at FROM cricket_teams WHERE slot_id=$1',[slot.id]);
+    res.json({ok:true,slot,teams:teams.rows});
+  }catch(e){next(e);}
+});
+router.put('/slots/:code/team',auth,async(req,res,next)=>{
+  try{
+    const code=String(req.params.code||'').toUpperCase().slice(0,8),{playerIds,captainId,viceCaptainId}=req.body||{};
+    const slotResult=await pool.query('SELECT * FROM cricket_slots WHERE code=$1 AND (owner_id=$2 OR guest_id=$2)',[code,req.cricketUser.id]);
+    if(!slotResult.rowCount)return res.status(404).json({error:'స్లాట్ దొరకలేదు.'});
+    const slot=slotResult.rows[0],roster=slot.roster||[],ids=Array.isArray(playerIds)?playerIds.map(String):[];
+    if(ids.length!==11||new Set(ids).size!==11||ids.some(id=>!roster.some(p=>p.id===id)))return res.status(400).json({error:'సరిగ్గా 11 మంది ఆటగాళ్లను ఎంచుకోండి.'});
+    if(!ids.includes(String(captainId))||!ids.includes(String(viceCaptainId))||captainId===viceCaptainId)return res.status(400).json({error:'కెప్టెన్, వైస్ కెప్టెన్‌ను వేరువేరుగా ఎంచుకోండి.'});
+    if(slot.status==='completed')return res.status(409).json({error:'ఈ మ్యాచ్ స్లాట్ ముగిసింది.'});
+    const result=await pool.query(`INSERT INTO cricket_teams(slot_id,user_id,player_ids,captain_id,vice_captain_id)
+      VALUES($1,$2,$3,$4,$5) ON CONFLICT(slot_id,user_id) DO UPDATE SET player_ids=EXCLUDED.player_ids,captain_id=EXCLUDED.captain_id,vice_captain_id=EXCLUDED.vice_captain_id,updated_at=now()
+      RETURNING player_ids,captain_id,vice_captain_id,updated_at`,[slot.id,req.cricketUser.id,JSON.stringify(ids),String(captainId),String(viceCaptainId)]);
+    res.json({ok:true,team:result.rows[0]});
+  }catch(e){next(e);}
+});
+router.get('/slots/:code/points',auth,async(req,res,next)=>{
+  try{
+    const code=String(req.params.code||'').toUpperCase().slice(0,8);
+    const sr=await pool.query('SELECT * FROM cricket_slots WHERE code=$1 AND (owner_id=$2 OR guest_id=$2)',[code,req.cricketUser.id]);
+    if(!sr.rowCount)return res.status(404).json({error:'స్లాట్ దొరకలేదు.'});
+    const slot=sr.rows[0], data=await cricketApi('match_points',{id:slot.match_id,offset:0});
+    const byName=new Map();
+    for(const inn of (data?.innings||[])){
+      for(const kind of ['batting','bowling','catching']){
+        for(const p of (inn[kind]||[])){
+          const key=String(p.name||'').trim().toLowerCase().replace(/[^a-z0-9]/g,'');
+          if(!key)continue;
+          byName.set(key,(byName.get(key)||0)+(Number(p.points)||0));
+        }
+      }
+    }
+    const teams=await pool.query('SELECT t.user_id,t.player_ids,t.captain_id,t.vice_captain_id,u.display_name FROM cricket_teams t JOIN cricket_users u ON u.id=t.user_id WHERE t.slot_id=$1',[slot.id]);
+    const scored=teams.rows.map(t=>{
+      let total=0;
+      for(const id of (t.player_ids||[])){
+        const player=(slot.roster||[]).find(p=>p.id===id);
+        const key=String(player?.name||'').trim().toLowerCase().replace(/[^a-z0-9]/g,'');
+        const points=byName.get(key)||0;
+        total+=points*(id===t.captain_id?2:id===t.vice_captain_id?1.5:1);
+      }
+      return {userId:t.user_id,name:t.display_name,totalPoints:Math.round(total*100)/100};
+    });
+    for(const t of scored)await pool.query('UPDATE cricket_teams SET total_points=$1,updated_at=now() WHERE slot_id=$2 AND user_id=$3',[t.totalPoints,slot.id,t.userId]);
+    res.json({ok:true,matchStatus:data?.status||'',scored,updatedAt:new Date().toISOString()});
+  }catch(e){next(e);}
+});
+router.use((err,_req,res,_next)=>{console.error('Cricket Club API:',err.message);res.status(500).json({error:err.message||'సర్వర్ సమస్య. మళ్లీ ప్రయత్నించండి.'});});
+module.exports=router;

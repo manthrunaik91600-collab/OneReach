@@ -20,6 +20,8 @@ fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 app.use(express.json({ limit: '2mb', verify: (req, _res, buf) => { if (req.originalUrl.startsWith('/webhooks/whatsapp')) req.rawBody = Buffer.from(buf); } }));
 app.use(express.urlencoded({ extended: true }));
 app.use('/uploads', express.static(UPLOAD_DIR));
+app.use('/api/cricket', require('./cricket-router'));
+app.get('/cricket', (_req, res) => res.sendFile(path.join(__dirname, 'cricket.html')));
 app.use(express.static(__dirname, { index: 'index.html', dotfiles: 'ignore', setHeaders: (res, filePath) => {
   const blocked = ['server.js', 'package.json', 'render.yaml', 'README.md', '.gitignore'];
   if (blocked.includes(path.basename(filePath))) res.status(404);
