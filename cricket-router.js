@@ -95,6 +95,7 @@ async function cricketApi(endpoint, params={}) {
   if(body.status!=='success') throw new Error(body.reason || 'Cricket data is temporarily unavailable.');
   return body.data;
 }
+router.get('/health',async(_req,res)=>{try{await ready();await pool.query('SELECT 1');res.json({ok:true,database:'connected',persistentStorage:true});}catch(e){res.status(503).json({ok:false,database:'unavailable',error:e.message});}});
 router.get('/config',(_req,res)=>res.json({googleConfigured:!!GOOGLE_CLIENT_ID,googleClientId:GOOGLE_CLIENT_ID,cricketApiConfigured:!!API_KEY,storageConfigured:!!pool}));
 router.post('/auth/google',async(req,res,next)=>{
   try {
