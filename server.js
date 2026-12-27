@@ -347,7 +347,7 @@ app.put('/api/admin/crm/leads/:id',auth,(req,res)=>{
   try {
     const crm=loadCrm(), lead=crm.leads.find(x=>x.id===req.params.id);
     if(!lead) return res.status(404).json({error:'Lead not found.'});
-    const b=req.body||{}, before={status:lead.status,assignedTo:lead.assignedTo,nextFollowUpDate:lead.nextFollowUpDate};
+    const b=req.body||{}, before={status:lead.status,assignedTo:lead.assignedTo,dsaId:lead.dsaId,nextFollowUpDate:lead.nextFollowUpDate,dsaFollowUpDate:lead.dsaFollowUpDate,fileStage:lead.fileStage};
     for(const [key,max] of Object.entries({name:120,phone:30,service:160,area:160,requirement:1500,sourceDetail:300,assignedTo:120,assignedDate:20,firstFollowUpDate:20,nextFollowUpDate:20,expectedCloseDate:20,notes:3000,loanCategory:100,loanAmount:30,applicantProfile:60,monthlyIncome:30,businessTurnover:30,cibilScore:20,propertyType:100,propertyLocation:180,propertyValue:30,documentStatus:60,dsaId:80,lenderName:160,fileSentDate:20,lenderReference:120,fileStage:80,dsaFollowUpDate:20,sanctionAmount:30,disbursedAmount:30,lenderFeedback:2000})) {
       if(b[key]!==undefined) lead[key]=crmText(b[key],max);
     }
