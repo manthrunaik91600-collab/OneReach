@@ -24,8 +24,8 @@ function openWhatsAppDialog(leadId){
   if(!lead)return;
   $('#whatsappLeadId').value=leadId;
   $('#whatsappError').textContent='';
-  $('#whatsappRecipient').value='';
-  $('#whatsappAgentName').value=employees.find(x=>x.id===lead.assignedTo)?.name||'';
+  $('#whatsappRecipient').value=dsas.find(x=>x.id===lead.dsaId)?.phone||'';
+  $('#whatsappAgentName').value=employees.find(x=>x.id===lead.assignedTo)?.name||'One Reach';
   $('#whatsappDialog').showModal();
 }
 $('#closeWhatsAppDialog').onclick=$('#cancelWhatsApp').onclick=()=>$('#whatsappDialog').close();
@@ -46,13 +46,25 @@ $('#whatsappForm').addEventListener('submit',e=>{
     'Lead Agent: '+agent,
     'Customer Name: '+(lead.name||'Not provided'),
     'Customer Mobile: '+(lead.phone||'Not provided'),
-    'Service: '+(lead.service||'Not specified'),
-    'Area / Location: '+(lead.area||'Not provided'),
-    'Requirement: '+(lead.requirement||'Not provided'),
-    'Lead Status: '+(lead.status||'New'),
-    'Qualified: '+(lead.qualified?'Yes':'Not yet'),
-    'Assigned To: '+(emp?.name||'Not assigned'),
-    'Next Follow-up: '+(lead.nextFollowUpDate||'Not scheduled'),
+    'Loan Category: '+(lead.loanCategory||lead.service||'Not specified'),
+    'Loan Amount Required: '+(lead.loanAmount?'₹'+lead.loanAmount:'Not provided'),
+    'Applicant Profile: '+(lead.applicantProfile||'Not provided'),
+    'Monthly Income / Net Profit: '+(lead.monthlyIncome?'₹'+lead.monthlyIncome:'Not provided'),
+    'CIBIL Score: '+(lead.cibilScore||'Not provided'),
+    'Property: '+([lead.propertyType,lead.propertyLocation].filter(Boolean).join(' - ')||'Not provided'),
+    'Approx. Property Value: '+(lead.propertyValue?'₹'+lead.propertyValue:'Not provided'),
+    'Document Status: '+(lead.documentStatus||'Not Collected'),
+    'File Stage: '+(lead.fileStage||'Enquiry Received'),
+    'Bank / NBFC: '+(lead.lenderName||'Not selected'),
+    'File Reference: '+(lead.lenderReference||'Not generated'),
+    'File Sent Date: '+(lead.fileSentDate||'Not sent'),
+    'DSA Follow-up: '+(lead.dsaFollowUpDate||'Not scheduled'),
+    'Sanction Amount: '+(lead.sanctionAmount?'₹'+lead.sanctionAmount:'Pending'),
+    'Disbursed Amount: '+(lead.disbursedAmount?'₹'+lead.disbursedAmount:'Pending'),
+    'DSA / Partner: '+(dsas.find(d=>d.id===lead.dsaId)?.name||'Not assigned'),
+    'Internal Lead Owner: '+(emp?.name||'Not assigned'),
+    'Customer Requirement: '+(lead.requirement||'Not provided'),
+    'DSA / Lender Feedback: '+(lead.lenderFeedback||'Pending'),
     'Notes: '+(lead.notes||'None')
   ];
   const url='https://wa.me/'+recipient+'?text='+encodeURIComponent(lines.join('\n'));
