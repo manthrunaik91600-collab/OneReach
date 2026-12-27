@@ -314,9 +314,9 @@ const CRM_FILE = path.join(DATA_DIR, 'crm-data.json');
 function loadCrm() {
   try {
     const value = JSON.parse(fs.readFileSync(CRM_FILE, 'utf8'));
-    return { leads:Array.isArray(value.leads)?value.leads:[], employees:Array.isArray(value.employees)?value.employees:[], messages:Array.isArray(value.messages)?value.messages:[] };
+    return { leads:Array.isArray(value.leads)?value.leads:[], employees:Array.isArray(value.employees)?value.employees:[], dsas:Array.isArray(value.dsas)?value.dsas:[], messages:Array.isArray(value.messages)?value.messages:[] };
   } catch (err) {
-    if (err.code === 'ENOENT') return {leads:[],employees:[],messages:[]};
+    if (err.code === 'ENOENT') return {leads:[],employees:[],dsas:[],messages:[]};
     throw err;
   }
 }
@@ -339,7 +339,7 @@ app.post('/api/admin/crm/leads',auth,(req,res)=>{
     const duplicate=crm.leads.find(x=>x.phone.replace(/\D/g,'')===phone.replace(/\D/g,''));
     if(duplicate) return res.status(409).json({error:'This mobile number already exists in CRM. Open the existing lead instead.'});
     const now=new Date().toISOString();
-    const lead={id:require('crypto').randomUUID(),name,phone,service:crmText(body.service,160),area:crmText(body.area,160),requirement:crmText(body.requirement,1500),source:['WhatsApp','Manual'].includes(body.source)?body.source:'Manual',sourceDetail:crmText(body.sourceDetail,300),status:'New',qualified:false,assignedTo:'',assignedDate:'',firstFollowUpDate:'',nextFollowUpDate:'',expectedCloseDate:'',notes:crmText(body.notes,3000),activities:[{at:now,action:'Lead created',details:'Enquiry added to CRM'}],createdAt:now,updatedAt:now};
+    const lead={id:require('crypto').randomUUID(),name,phone,service:crmText(body.service,160),area:crmText(body.area,160),requirement:crmText(body.requirement,1500),source:['WhatsApp','Manual'].includes(body.source)?body.source:'Manual',sourceDetail:crmText(body.sourceDetail,300),status:'New',qualified:false,assignedTo:'',assignedDate:'',firstFollowUpDate:'',nextFollowUpDate:'',expectedCloseDate:'',notes:crmText(body.notes,3000),loanCategory:crmText(body.loanCategory,100),loanAmount:crmText(body.loanAmount,30),applicantProfile:crmText(body.applicantProfile,60),monthlyIncome:crmText(body.monthlyIncome,30),businessTurnover:crmText(body.businessTurnover,30),cibilScore:crmText(body.cibilScore,20),propertyType:crmText(body.propertyType,100),propertyLocation:crmText(body.propertyLocation,180),propertyValue:crmText(body.propertyValue,30),documentStatus:crmText(body.documentStatus,60)||'Not Collected',dsaId:crmText(body.dsaId,80),lenderName:crmText(body.lenderName,160),fileSentDate:crmText(body.fileSentDate,20),lenderReference:crmText(body.lenderReference,120),fileStage:crmText(body.fileStage,80)||'Enquiry Received',dsaFollowUpDate:crmText(body.dsaFollowUpDate,20),sanctionAmount:crmText(body.sanctionAmount,30),disbursedAmount:crmText(body.disbursedAmount,30),lenderFeedback:crmText(body.lenderFeedback,2000),activities:[{at:now,action:'Loan file created',details:'Loan enquiry added to One Reach file register'}],createdAt:now,updatedAt:now};
     crm.leads.unshift(lead); saveCrm(crm); res.status(201).json({ok:true,lead});
   } catch(err){ console.error('CRM lead create failed:',err); res.status(500).json({error:'Lead could not be saved.'}); }
 });
@@ -348,17 +348,20 @@ app.put('/api/admin/crm/leads/:id',auth,(req,res)=>{
     const crm=loadCrm(), lead=crm.leads.find(x=>x.id===req.params.id);
     if(!lead) return res.status(404).json({error:'Lead not found.'});
     const b=req.body||{}, before={status:lead.status,assignedTo:lead.assignedTo,nextFollowUpDate:lead.nextFollowUpDate};
-    for(const [key,max] of Object.entries({name:120,phone:30,service:160,area:160,requirement:1500,sourceDetail:300,assignedTo:120,assignedDate:20,firstFollowUpDate:20,nextFollowUpDate:20,expectedCloseDate:20,notes:3000})) {
+    for(const [key,max] of Object.entries({name:120,phone:30,service:160,area:160,requirement:1500,sourceDetail:300,assignedTo:120,assignedDate:20,firstFollowUpDate:20,nextFollowUpDate:20,expectedCloseDate:20,notes:3000,loanCategory:100,loanAmount:30,applicantProfile:60,monthlyIncome:30,businessTurnover:30,cibilScore:20,propertyType:100,propertyLocation:180,propertyValue:30,documentStatus:60,dsaId:80,lenderName:160,fileSentDate:20,lenderReference:120,fileStage:80,dsaFollowUpDate:20,sanctionAmount:30,disbursedAmount:30,lenderFeedback:2000})) {
       if(b[key]!==undefined) lead[key]=crmText(b[key],max);
     }
     if(b.source!==undefined && ['WhatsApp','Manual'].includes(b.source)) lead.source=b.source;
     if(b.status!==undefined && ['New','Contacted','Qualified','Assigned','Follow-up Required','Converted','Not Interested','Lost'].includes(b.status)) lead.status=b.status;
+    if(b.documentStatus!==undefined && ['Not Collected','Partially Received','Complete','Sent to DSA'].includes(b.documentStatus)) lead.documentStatus=b.documentStatus;
+    if(b.fileStage!==undefined && ['Enquiry Received','Customer Contacted','Eligibility Check','Documents Pending','Documents Collected','Ready to Submit','File Sent to DSA','Logged in Bank / NBFC','Under Credit Review','Query Raised','Query Resolved','Sanctioned','Agreement / Disbursement Pending','Part Disbursed','Fully Disbursed','Rejected','On Hold','Closed'].includes(b.fileStage)) lead.fileStage=b.fileStage;
     if(b.qualified!==undefined) lead.qualified=!!b.qualified;
     if(lead.status==='Assigned' && !lead.assignedTo) return res.status(400).json({error:'Select an employee before assigning this lead.'});
     if(lead.status==='Assigned' && !lead.qualified) return res.status(400).json({error:'Qualify the customer before assigning this lead.'});
     const changes=[];
     for(const key of Object.keys(before)) if(before[key]!==lead[key]) changes.push(key+' changed from '+(before[key]||'—')+' to '+(lead[key]||'—'));
     if(b.activity) changes.push(crmText(b.activity,1000));
+    if(b.dsaId!==undefined && before.assignedTo!==lead.dsaId && lead.dsaId){const partner=crm.dsas.find(x=>x.id===lead.dsaId);changes.push('Customer file assigned to DSA '+(partner?.name||lead.dsaId));if(!lead.fileSentDate)lead.fileSentDate=new Date().toISOString().slice(0,10);if(!lead.fileStage||lead.fileStage==='Enquiry Received')lead.fileStage='File Sent to DSA';}
     if(changes.length) lead.activities.unshift({at:new Date().toISOString(),action:'Lead updated',details:changes.join('; ')});
     lead.updatedAt=new Date().toISOString(); saveCrm(crm); res.json({ok:true,lead});
   } catch(err){ console.error('CRM lead update failed:',err); res.status(500).json({error:'Lead update failed.'}); }
@@ -379,6 +382,12 @@ app.delete('/api/admin/crm/employees/:id',auth,(req,res)=>{
   try { const crm=loadCrm(), employee=crm.employees.find(x=>x.id===req.params.id); if(!employee)return res.status(404).json({error:'Employee not found.'}); employee.active=false; saveCrm(crm); res.json({ok:true}); }
   catch(err){ console.error('CRM employee update failed:',err); res.status(500).json({error:'Employee could not be updated.'}); }
 });
+
+app.post('/api/admin/crm/dsas',auth,(req,res)=>{
+  try{const b=req.body||{},name=crmText(b.name,120),phone=crmText(b.phone,30).replace(/[^+0-9]/g,'');if(!name||!phone)return res.status(400).json({error:'DSA name and contact number are required.'});const crm=loadCrm();const dsa={id:require('crypto').randomUUID(),name,phone,institution:crmText(b.institution,160),active:true,createdAt:new Date().toISOString()};crm.dsas.push(dsa);saveCrm(crm);res.status(201).json({ok:true,dsa});}catch(err){console.error('DSA create failed:',err);res.status(500).json({error:'DSA partner could not be saved.'});}
+});
+app.delete('/api/admin/crm/dsas/:id',auth,(req,res)=>{try{const crm=loadCrm(),dsa=crm.dsas.find(x=>x.id===req.params.id);if(!dsa)return res.status(404).json({error:'DSA partner not found.'});dsa.active=false;saveCrm(crm);res.json({ok:true});}catch(err){console.error('DSA deactivate failed:',err);res.status(500).json({error:'DSA partner could not be updated.'});}});
+
 app.get('/admin/crm',(_req,res)=>res.sendFile(path.join(__dirname,'crm.html')));
 
 app.get('/admin', (_req, res) => res.sendFile(path.join(__dirname, 'admin.html')));
