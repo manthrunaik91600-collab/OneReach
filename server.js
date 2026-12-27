@@ -312,13 +312,78 @@ app.get('/api/admin/crm/whatsapp/messages',auth,(req,res)=>{
 
 const CRM_FILE = path.join(DATA_DIR, 'crm-data.json');
 function loadCrm() {
+  let value;
   try {
-    const value = JSON.parse(fs.readFileSync(CRM_FILE, 'utf8'));
-    return { leads:Array.isArray(value.leads)?value.leads:[], employees:Array.isArray(value.employees)?value.employees:[], dsas:Array.isArray(value.dsas)?value.dsas:[], messages:Array.isArray(value.messages)?value.messages:[] };
+    value = JSON.parse(fs.readFileSync(CRM_FILE, 'utf8'));
   } catch (err) {
-    if (err.code === 'ENOENT') return {leads:[],employees:[],dsas:[],messages:[]};
-    throw err;
+    if (err.code !== 'ENOENT') throw err;
+    value = {leads:[],employees:[],dsas:[],messages:[]};
   }
+  const crm = { leads:Array.isArray(value.leads)?value.leads:[], employees:Array.isArray(value.employees)?value.employees:[], dsas:Array.isArray(value.dsas)?value.dsas:[], messages:Array.isArray(value.messages)?value.messages:[] };
+  const importedAt = new Date().toISOString();
+  const importedLeads = [
+    {
+      id:'or-import-bhaskar-20261227', name:'Devarapalli Bhaskar', phone:'+91 72073 46496',
+      service:'Loan Against Property / Property-backed Top-up', loanCategory:'Loan Against Property (LAP) / Top-up',
+      area:'Hyderabad – ECIL / Kapra', applicantProfile:'Individual – Salaried',
+      loanAmount:'4500000', monthlyIncome:'53000', cibilScore:'736',
+      propertyType:'Owned self-occupied residential/commercial property', propertyLocation:'1-162/2/1 Gandhinagar, Kapra, Hyderabad – 500062', propertyValue:'13000000',
+      lenderName:'Graham Housing Finance', requirement:'Purpose: consolidate 5 active loans into one structured property-backed EMI (debt consolidation). Existing sanctioned amount ₹27,70,000; current outstanding ₹26,60,000; monthly EMI ₹29,400; 5 running loan accounts. Occupation: Lab Technician at Simplify Wellness India Pvt Ltd. Annual turnover field shown as ₹6,00,000 (FY1). Existing mortgage: Yes, Graham Housing Finance. Legal notice/recovery: No. Documents shown received: PAN, address proof, CIBIL report, bank statements, property papers. Status in source profile: Verified & complete for DSA assessment.',
+      documentStatus:'Complete', fileStage:'Enquiry Received', source:'Manual', sourceDetail:'Imported from customer loan profile image – Devarapalli Bhaskar – 27/12/2026',
+      notes:'Source profile lists monthly salary ₹53,000, CIBIL 736 (verified 26 Dec 2026), property value ₹1.30 Cr and existing Graham Housing Finance loan. Verify all details and current lender statement with customer.',
+      status:'New', qualified:false, assignedTo:'', assignedDate:'', firstFollowUpDate:'', nextFollowUpDate:'', expectedCloseDate:'', dsaId:'',
+      fileSentDate:'', lenderReference:'', dsaFollowUpDate:'', sanctionAmount:'', disbursedAmount:'', lenderFeedback:'',
+      activities:[{at:importedAt,action:'Loan file imported',details:'Imported from first customer profile image; source values retained for verification.'}],createdAt:importedAt,updatedAt:importedAt
+    },
+    {
+      id:'or-import-gh-rajesekhar-20261227', name:'GH Rajasekhar', phone:'+91 97001 79399',
+      service:'Secured Business Loan / Loan Against Property', loanCategory:'Business Loan / LAP',
+      area:'Hyderabad, Telangana', applicantProfile:'Individual / Business Promoter',
+      loanAmount:'180000000', cibilScore:'742',
+      propertyType:'Owned commercial building / developed property', propertyLocation:'Hyderabad Urban Prime Area', propertyValue:'450000000',
+      requirement:'Purpose: business expansion and working capital infusion. Requested tenure 5 years (60 months), monthly interest servicing. Repayment source: business cash flows and commercial receivables; rental yields also listed as income source. Security: commercial property / high-value collateral. Government registration value ₹18.50 Cr; estimated market value ₹45 Cr; ownership shown as owned with clear sale deed / no encumbrances. Occupation: Business Owner / Industrialist.',
+      documentStatus:'Complete', fileStage:'Enquiry Received', source:'Manual', sourceDetail:'Imported from customer loan profile image – GH Rajasekhar – 27/12/2026',
+      notes:'CIBIL 742 (verified report yes); KYC verified. PAN, Aadhaar/address proof, CIBIL report, 3 years ITR/audit reports, 12 months bank statements, title deed, property valuation and EC/search shown complete. DSA desk in source: Habsiguda, Hyderabad. Verify loan amount, collateral and documents independently.',
+      status:'New', qualified:false, assignedTo:'', assignedDate:'', firstFollowUpDate:'', nextFollowUpDate:'', expectedCloseDate:'', dsaId:'',
+      fileSentDate:'', lenderReference:'', dsaFollowUpDate:'', sanctionAmount:'', disbursedAmount:'', lenderFeedback:'',
+      activities:[{at:importedAt,action:'Loan file imported',details:'Imported from second customer profile image; source values retained for verification.'}],createdAt:importedAt,updatedAt:importedAt
+    },
+    {
+      id:'or-import-happle-steel-20261227', name:'Happle Steel Plant – Sree Vardhan Reddy', phone:'',
+      service:'Corporate Business Finance / Plant Modernisation', loanCategory:'Corporate Business Loan',
+      area:'Company: Ballari, Karnataka | Customer: Bangalore | Collateral: Madurawada, Vizag', applicantProfile:'Company / Corporate',
+      loanAmount:'25000000000', monthlyIncome:'600000000', businessTurnover:'7000000000',
+      propertyType:'Commercial open land – 20 acres', propertyLocation:'Madurawada, Vizag (Visakhapatnam, Andhra Pradesh)', propertyValue:'120000000000',
+      requirement:'Company: Happle Steel Plant. Business: Iron / Steel Making; status ACTIVE; tax status Company IT Assessee. Promoter/Chairman: Sree Vardhan Reddy. Funding purpose: upgrade business / plant modernisation and expansion. Requested tenure 5 years (60 months), quarterly interest payment. Repayment source: iron & steel manufacturing business. Government value of collateral: ₹4,000 Cr. Existing banking/private loans: none listed; clear debt profile shown in source.',
+      documentStatus:'Not Collected', fileStage:'Enquiry Received', source:'Manual', sourceDetail:'Imported from corporate loan profile image – Happle Steel Plant – 27/12/2026',
+      notes:'Source image shows annual turnover ₹700 Cr, monthly income ₹60 Cr, estimated property market value ₹12,000 Cr and 20 acres at Madurawada, Vizag. No customer mobile number shown in source image. Contact number pending; verify company, promoter authority, financials, title and valuation.',
+      status:'New', qualified:false, assignedTo:'', assignedDate:'', firstFollowUpDate:'', nextFollowUpDate:'', expectedCloseDate:'', dsaId:'',
+      fileSentDate:'', lenderReference:'', dsaFollowUpDate:'', sanctionAmount:'', disbursedAmount:'', lenderFeedback:'',
+      activities:[{at:importedAt,action:'Loan file imported',details:'Imported from third corporate loan profile image; no mobile number was visible in source image.'}],createdAt:importedAt,updatedAt:importedAt
+    },
+    {
+      id:'or-import-padmavamsi-mall-20261227', name:'Padmavamsi Handloom and Textile Shopping Mall Pvt Ltd', phone:'',
+      service:'Project Finance – PVT Mall Kompally', loanCategory:'Project Finance / Construction Finance',
+      area:'Kompally, Hyderabad, Telangana', applicantProfile:'Private Limited Company',
+      loanAmount:'1500000000', monthlyIncome:'5500000', businessTurnover:'100000000',
+      propertyType:'Constructed land & commercial retail mall complex', propertyLocation:'Beside D-Mart, Kompally, near Suchitra NCL Colony, Hyderabad', propertyValue:'2750000000',
+      lenderName:'Karnataka Bank Ltd.', requirement:'Project: PVT Mall – Kompally. Purpose: complete present project (construction & completion). Total land area: 11,022 sq yards. Promoters/owners: Sri Baratha Purushotham, Sri Chiliveru Kasinath & Others. Registered office: 5th Floor, PVT Market, Kothapet, Saroornagar, Rangareddy, Telangana. Requested tenure 3 years (36 months), half-yearly interest payment. Repayment source: existing projects and mall cash flows. Existing facility: Karnataka Bank approved ₹50 Cr in 2023; ₹31 Cr disbursed; active construction finance facility.',
+      documentStatus:'Not Collected', fileStage:'Enquiry Received', source:'Manual', sourceDetail:'Imported from project funding profile image – Padmavamsi Mall Kompally – 27/12/2026',
+      notes:'Source image shows annual turnover ₹10 Cr, monthly income approx. ₹55 Lakhs, market valuation ₹275 Cr and government registration value ₹13.44 Cr. Property/mall shown as mortgaged to second party. No customer mobile number shown. Verify promoter authority, lender outstanding, mortgage priority, title and project status.',
+      status:'New', qualified:false, assignedTo:'', assignedDate:'', firstFollowUpDate:'', nextFollowUpDate:'', expectedCloseDate:'', dsaId:'',
+      fileSentDate:'', lenderReference:'', dsaFollowUpDate:'', sanctionAmount:'', disbursedAmount:'', lenderFeedback:'',
+      activities:[{at:importedAt,action:'Loan file imported',details:'Imported from fourth project funding profile image; no mobile number was visible in source image.'}],createdAt:importedAt,updatedAt:importedAt
+    }
+  ];
+  let added = false;
+  for (const lead of importedLeads) {
+    if (!crm.leads.some(existing => existing.id === lead.id)) {
+      crm.leads.unshift(lead);
+      added = true;
+    }
+  }
+  if (added) saveCrm(crm);
+  return crm;
 }
 function saveCrm(value) {
   fs.mkdirSync(DATA_DIR,{recursive:true});
